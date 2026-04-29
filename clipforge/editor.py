@@ -17,6 +17,27 @@ def check_ffmpeg():
         )
 
 
+def check_subtitles_filter():
+    """Verify the FFmpeg build was compiled with libass / subtitles support."""
+    check_ffmpeg()
+    result = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-filters"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    # The line for the subtitles filter starts with flag columns then the name.
+    for line in result.stdout.splitlines():
+        if line.split()[1:2] == ["subtitles"]:
+            return
+    raise RuntimeError(
+        "This FFmpeg build has no `subtitles` filter (missing libass). "
+        "On macOS, the slim `brew install ffmpeg` formula omits libass; swap to `ffmpeg-full`:\n"
+        "    brew uninstall ffmpeg && brew install ffmpeg-full && brew link --force ffmpeg-full\n"
+        "Or rerun with --no-subtitles to skip burn-in."
+    )
+
+
 def extract_clip(
     video_path: str,
     start: float,
@@ -53,7 +74,7 @@ def extract_clip(
         output_path,
     ])
 
-    subprocess.run(cmd, check=True, capture_output=True)
+    subprocess.run(cmd, check=True)
     return output_path
 
 
@@ -81,7 +102,7 @@ def burn_subtitles(video_path: str, srt_path: str, output_path: str) -> str:
         output_path,
     ]
 
-    subprocess.run(cmd, check=True, capture_output=True)
+    subprocess.run(cmd, check=True)
     return output_path
 
 
@@ -89,12 +110,15 @@ def concatenate_clips(clip_paths: list[str], output_path: str) -> str:
     """Concatenate multiple clips into one video using FFmpeg concat demuxer."""
     check_ffmpeg()
 
-    # Create a temporary file list for FFmpeg concat
+    # Create a temporary file list for FFmpeg concat.
+    # Use absolute paths: ffmpeg's concat demuxer resolves relative paths
+    # against the filelist's directory, not cwd, which silently breaks
+    # when output_dir is itself a relative path.
     list_path = output_path + ".filelist.txt"
     try:
         with open(list_path, "w") as f:
             for clip in clip_paths:
-                escaped = clip.replace("'", "'\\''")
+                escaped = os.path.abspath(clip).replace("'", "'\\''")
                 f.write(f"file '{escaped}'\n")
 
         cmd = [
@@ -108,7 +132,7 @@ def concatenate_clips(clip_paths: list[str], output_path: str) -> str:
             output_path,
         ]
 
-        subprocess.run(cmd, check=True, capture_output=True)
+        subprocess.run(cmd, check=True)
     finally:
         if os.path.exists(list_path):
             os.remove(list_path)
@@ -139,29 +163,41 @@ def compile_highlights(
     output_dir = output_dir or str(OUTPUT_DIR)
     os.makedirs(output_dir, exist_ok=True)
 
-    video_name = Path(video_path).stem
-    clip_paths = []
+    if subtitles_srt:
+        check_subtitles_filter()
 
-    # Sort highlights by start time
+    video_name = Path(video_path).stem
+    clip_paths: list[str] = []
+    artifacts: list[str] = []
+
     sorted_highlights = sorted(highlights, key=lambda h: h["start"])
 
-    for i, h in enumerate(sorted_highlights):
-        clip_out = os.path.join(output_dir, f"{video_name}_clip_{i:03d}.mp4")
-        extract_clip(video_path, h["start"], h["end"], clip_out, vertical=vertical)
-        clip_paths.append(clip_out)
-        print(f"  Extracted clip {i+1}/{len(sorted_highlights)}: {h.get('reason', '')}")
+    try:
+        for i, h in enumerate(sorted_highlights):
+            clip_out = os.path.join(output_dir, f"{video_name}_clip_{i:03d}.mp4")
+            artifacts.append(clip_out)
+            extract_clip(video_path, h["start"], h["end"], clip_out, vertical=vertical)
+            clip_paths.append(clip_out)
+            print(f"  Extracted clip {i+1}/{len(sorted_highlights)}: {h.get('reason', '')}")
 
-    if not clip_paths:
-        raise ValueError("No clips were extracted")
+        if not clip_paths:
+            raise ValueError("No clips were extracted")
 
-    # Concatenate all clips
-    compiled_path = os.path.join(output_dir, f"{video_name}_compiled.mp4")
-    concatenate_clips(clip_paths, compiled_path)
+        compiled_path = os.path.join(output_dir, f"{video_name}_compiled.mp4")
+        artifacts.append(compiled_path)
+        concatenate_clips(clip_paths, compiled_path)
 
-    # Optionally burn subtitles
-    if subtitles_srt:
-        subtitled_path = os.path.join(output_dir, f"{video_name}_final.mp4")
-        burn_subtitles(compiled_path, subtitles_srt, subtitled_path)
-        return subtitled_path
+        if subtitles_srt:
+            subtitled_path = os.path.join(output_dir, f"{video_name}_final.mp4")
+            artifacts.append(subtitled_path)
+            burn_subtitles(compiled_path, subtitles_srt, subtitled_path)
+            return subtitled_path
 
-    return compiled_path
+        return compiled_path
+    except Exception:
+        for p in artifacts:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+        raise

@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 from .downloader import download_video
-from .transcriber import transcribe, generate_srt
+from .transcriber import transcribe, generate_srt, parse_srt
 from .highlights import find_highlights_ollama, find_highlights_manual
 from .editor import compile_highlights
 
@@ -48,34 +48,38 @@ def run(
         video_path = download_video(url, output_dir=os.path.join(output_dir, "downloads"))
         print(f"  Saved to: {video_path}")
 
-        # Step 2: Transcribe
-        print(f"\n[2/4] Transcribing (Whisper {model_size})...")
-        transcript = transcribe(video_path, model_size=model_size)
-        print(f"  Language: {transcript['language']}")
-        print(f"  Segments: {len(transcript['segments'])}")
-
-        # Save transcript
+        # Step 2: Transcribe (reuse existing SRT if present)
         transcript_dir = os.path.join(output_dir, "transcripts")
         os.makedirs(transcript_dir, exist_ok=True)
         video_name = Path(video_path).stem
-
-        srt_content = generate_srt(transcript["segments"])
         srt_path = os.path.join(transcript_dir, f"{video_name}.srt")
-        with open(srt_path, "w") as f:
-            f.write(srt_content)
-        print(f"  Subtitles saved: {srt_path}")
+
+        if os.path.exists(srt_path):
+            print(f"\n[2/4] Reusing existing transcript: {srt_path}")
+            segments = parse_srt(srt_path)
+            print(f"  Segments: {len(segments)}")
+        else:
+            print(f"\n[2/4] Transcribing (Whisper {model_size})...")
+            transcript = transcribe(video_path, model_size=model_size)
+            segments = transcript["segments"]
+            print(f"  Language: {transcript['language']}")
+            print(f"  Segments: {len(segments)}")
+
+            with open(srt_path, "w") as f:
+                f.write(generate_srt(segments))
+            print(f"  Subtitles saved: {srt_path}")
 
         # Step 3: Find highlights
         print(f"\n[3/4] Finding highlights...")
         if manual_timestamps and url in manual_timestamps:
             highlights = find_highlights_manual(
-                transcript["segments"],
+                segments,
                 manual_timestamps[url],
             )
             print(f"  Using {len(highlights)} manual timestamps")
         else:
             highlights = find_highlights_ollama(
-                transcript["segments"],
+                segments,
                 count=highlight_count,
                 model=llm_model,
             )
