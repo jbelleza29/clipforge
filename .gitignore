@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+env/
+downloads/
+output/
+*.mp4
+*.mkv
+*.webm
+*.mp3
+*.wav
+*.srt
+*.ass
+.env
+.DS_Store
